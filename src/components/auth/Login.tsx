@@ -25,47 +25,78 @@ export default function Login() {
           email,
           password,
         });
-        
+
         if (error) throw error;
-        
-        // 获取用户信息
+
+        // 获取用户信息（首次登录可能还没有 profile）
         const { data: profile } = await supabase
           .from('user_profiles')
           .select('*')
           .eq('id', data.user.id)
-          .single();
-        
+          .maybeSingle();
+
         if (profile) {
           setUser(profile);
+        } else {
+          const meta = (data.user.user_metadata || {}) as {
+            name?: string;
+            role?: 'parent' | 'child';
+          };
+
+          const profilePayload = {
+            id: data.user.id,
+            email: data.user.email || email,
+            name: meta.name || '新用户',
+            role: meta.role === 'child' ? 'child' : 'parent',
+          } as const;
+
+          const { data: createdProfile, error: createProfileError } = await supabase
+            .from('user_profiles')
+            .insert(profilePayload)
+            .select('*')
+            .single();
+
+          if (createProfileError) throw createProfileError;
+
+          setUser(createdProfile);
         }
       } else {
-        // 注册
+        // 注册（把 name/role 先写入 auth metadata）
         const { data, error } = await supabase.auth.signUp({
           email,
           password,
+          options: {
+            data: {
+              name,
+              role,
+            },
+          },
         });
-        
+
         if (error) throw error;
-        
-        // 创建用户档案
-        const { error: profileError } = await supabase
-          .from('user_profiles')
-          .insert({
-            id: data.user!.id,
-            email,
-            name,
-            role,
-          });
-        
-        if (profileError) throw profileError;
-        
-        setUser({
-          id: data.user!.id,
-          email,
-          name,
-          role,
-          createdAt: new Date().toISOString(),
-        });
+
+        // 仅在已拿到 session 时才创建 profile（邮箱验证开启时 session 可能为空）
+        if (data.user && data.session) {
+          const { data: createdProfile, error: profileError } = await supabase
+            .from('user_profiles')
+            .insert({
+              id: data.user.id,
+              email,
+              name,
+              role,
+            })
+            .select('*')
+            .single();
+
+          if (profileError) throw profileError;
+
+          setUser(createdProfile);
+        } else {
+          // 邮箱验证模式：先提示用户去验证邮箱，再登录触发 profile 创建
+          setIsLogin(true);
+          setError('注册成功，请先到邮箱完成验证，再回来登录。');
+          return;
+        }
       }
     } catch (err: any) {
       setError(err.message || '操作失败');
