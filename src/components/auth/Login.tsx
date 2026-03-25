@@ -13,6 +13,44 @@ export default function Login() {
   
   const setUser = useStore((state) => state.setUser);
 
+  const waitForSession = async (maxAttempts = 12, delayMs = 300) => {
+    for (let i = 0; i < maxAttempts; i++) {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (session) return session;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
+    return null;
+  };
+
+  const createProfileWithSession = async (payload: {
+    id: string;
+    email: string;
+    name: string;
+    role: 'parent' | 'child';
+  }) => {
+    const session = await waitForSession();
+    if (!session) {
+      throw new Error('登录态未就绪，请稍后重试');
+    }
+
+    if (session.user.id !== payload.id) {
+      throw new Error('登录用户不一致，请重新登录后重试');
+    }
+
+    const { data, error } = await supabase
+      .from('user_profiles')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (error) throw error;
+    return data;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -50,14 +88,7 @@ export default function Login() {
             role: meta.role === 'child' ? 'child' : 'parent',
           } as const;
 
-          const { data: createdProfile, error: createProfileError } = await supabase
-            .from('user_profiles')
-            .insert(profilePayload)
-            .select('*')
-            .single();
-
-          if (createProfileError) throw createProfileError;
-
+          const createdProfile = await createProfileWithSession(profilePayload);
           setUser(createdProfile);
         }
       } else {
@@ -75,24 +106,16 @@ export default function Login() {
 
         if (error) throw error;
 
-        // 仅在已拿到 session 时才创建 profile（邮箱验证开启时 session 可能为空）
-        if (data.user && data.session) {
-          const { data: createdProfile, error: profileError } = await supabase
-            .from('user_profiles')
-            .insert({
-              id: data.user.id,
-              email,
-              name,
-              role,
-            })
-            .select('*')
-            .single();
-
-          if (profileError) throw profileError;
-
+        // 邮箱验证开启时，data.session 可能为空：此处不强依赖 data.session
+        if (data.user) {
+          const createdProfile = await createProfileWithSession({
+            id: data.user.id,
+            email,
+            name,
+            role,
+          });
           setUser(createdProfile);
         } else {
-          // 邮箱验证模式：先提示用户去验证邮箱，再登录触发 profile 创建
           setIsLogin(true);
           setError('注册成功，请先到邮箱完成验证，再回来登录。');
           return;
